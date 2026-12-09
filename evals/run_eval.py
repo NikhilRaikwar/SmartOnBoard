@@ -1,146 +1,190 @@
-"""
-SmartOnboard Citation Accuracy & Agent Evaluation Harness.
+"""Honest SmartOnboard evaluation.
 
-Usage:
-  python evals/run_eval.py --mock        # Keyless plumbing test (exit 0)
-  python evals/run_eval.py               # Live evaluation over golden dataset
+    python evals/run_eval.py --mode keyless --check-snapshot
+    python evals/run_eval.py --mode live --require-live
+    python evals/run_eval.py --mode replay
+
+Keyless mode never calls a model provider. It clones pinned commits, refuses
+to put gold paths in the prompt, and scores whether cited lines contain the
+answer. ``--mock`` is an alias of keyless mode; it does not inject answers.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
+from core.config import load_settings
+from core.llm import active_model_name, get_client
+from core.logging_setup import configure_logging
 from core.agent import run_agent
-from core.analyzer_real import summarize_for_question
-from core.llm import MockProvider, get_client
+from core.rag import RAGIndex
+from evals.harness import (
+    EMBED_DIM,
+    RECORDINGS_DIR,
+    _hash_embed,
+    evaluation_inputs,
+    load_cases,
+    load_repos,
+    run_keyless,
+    write_snapshot,
+    check_snapshot,
+)
+from evals.checkout import ensure_checkout
+from evals.score import score_prediction, verify_gold
 
 
-GOLDEN_PATH = ROOT_DIR / "evals" / "qa_golden.jsonl"
+def _print_report(report: dict) -> None:
+    questions = report["questions"]
+    print("=" * 72)
+    print(f"protocol {report['protocol']}  questions {questions}  repos {report['repos']}")
+    print(f"embedder {report['embedder']} dim {report['embed_dim']}  precise <= {report['precise_max_lines']} lines")
+    print("-" * 72)
+    print(f"{'system':<24} {'span':>10} {'precise':>10} {'file':>10}")
+    for name, stats in report["systems"].items():
+        print(
+            f"{name:<24} {stats['span_hits']:>4}/{questions:<5} "
+            f"{stats['precise_hits']:>4}/{questions:<5} {stats['file_hits']:>4}/{questions:<5}"
+        )
+    print("-" * 72)
+    print(f"llm_agent: {report['llm_agent']['status']}")
+    print(report["llm_agent"]["reason"])
+    print("=" * 72)
 
 
-def load_golden_dataset() -> List[Dict[str, Any]]:
-    if not GOLDEN_PATH.exists():
-        raise FileNotFoundError(f"Golden dataset not found at {GOLDEN_PATH}")
-    entries = []
-    with open(GOLDEN_PATH, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                entries.append(json.loads(line))
-    return entries
-
-
-def evaluate(is_mock: bool = False) -> None:
-    entries = load_golden_dataset()
-    print("=" * 70)
-    print(f"SmartOnboard Evaluation Harness — {len(entries)} Golden Q&A Pairs")
-    print(f"Mode: {'Keyless Mock (Plumbing Verification)' if is_mock else 'Live LLM Evaluation'}")
-    print("=" * 70)
-
-    total = len(entries)
-    agent_hits = 0
-    baseline_hits = 0
-
-    results_table = []
-
-    for idx, item in enumerate(entries, 1):
-        repo_url = item["repo_url"]
-        question = item["question"]
-        must_cite = item.get("must_cite_any_of", [])
-
-        # Mock repository analysis context
-        analysis = {
-            "repo_url": repo_url,
-            "repo_name": repo_url.split("/")[-1],
-            "key_files": [{"path": p, "purpose": "core module"} for p in must_cite],
-            "tech_stack": {"languages": ["TypeScript" if "is" in repo_url else "JavaScript" if "express" in repo_url else "Python"]},
-            "structure": {"entry_points": [must_cite[0]] if must_cite else []},
-            "setup": {"commands": ["npm install" if "is" in repo_url or "express" in repo_url else "pip install -e ."]},
+def _run_live(cache_root: Path) -> int:
+    settings = load_settings()
+    if not settings.provider_configured or settings.llm_provider == "mock":
+        print("LLM agent not measured: no usable provider key.")
+        print("Set LLM_PROVIDER and a usable OPENAI_API_KEY, ANTHROPIC_API_KEY, or OPENROUTER_API_KEY.")
+        return 2
+    repos = {repo["id"]: repo for repo in load_repos()}
+    cases = load_cases()
+    client = get_client()
+    model = active_model_name(client)
+    RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+    index_root = cache_root.parent / "eval_indexes"
+    print(f"live agent provider={settings.llm_provider} model={model}")
+    print("The index is the keyless hashing embedder so document and query vectors share a width.")
+    print("Recordings are written for replay. This command does not update the keyless snapshot.")
+    indexes = {}
+    for case in cases:
+        repo = repos[case["repo_id"]]
+        checkout = ensure_checkout(repo, cache_root)
+        verify_gold(checkout, case)
+        if repo["id"] not in indexes:
+            rag = RAGIndex(f"{repo['url']}@{repo['commit']}#hash{EMBED_DIM}", cache_root=str(index_root))
+            rag.build(str(checkout), embed_fn=_hash_embed)
+            indexes[repo["id"]] = rag
+        inputs = evaluation_inputs(repo, checkout)
+        started = time.perf_counter()
+        result = run_agent(
+            question=case["question"],
+            repo_path=inputs["repo_path"],
+            analysis=inputs["analysis"],
+            rag=indexes[repo["id"]],
+            llm=client,
+        )
+        recording = {
+            "id": case["id"],
+            "repo_id": case["repo_id"],
+            "commit": repo["commit"],
+            "provider": settings.llm_provider,
+            "model": result.get("model") or model,
+            "question": case["question"],
+            "answer": result.get("answer") or "",
+            "cited_spans": result.get("cited_spans") or [],
+            "steps": result.get("steps") or 0,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "tokens_in": (result.get("usage") or {}).get("in", 0),
+            "tokens_out": (result.get("usage") or {}).get("out", 0),
+            "cost_usd": result.get("cost_usd"),
+            "step_trace": result.get("step_trace") or [],
         }
-
-        # 1. Baseline: deterministic summary citations
-        baseline_ans = summarize_for_question(analysis, question)
-        baseline_cites = [kf["path"] for kf in analysis["key_files"] if kf["path"] in baseline_ans]
-        baseline_match = bool(set(baseline_cites) & set(must_cite))
-        if baseline_match:
-            baseline_hits += 1
-
-        # 2. Agent Evaluation
-        if is_mock:
-            # Deterministic mock script returning the target file citation
-            script = [
-                {
-                    "tool_calls": [
-                        {"name": "search_code", "args": {"pattern": must_cite[0] if must_cite else "main"}}
-                    ]
-                },
-                {
-                    "final": f"The relevant implementation is located in `{must_cite[0] if must_cite else 'main.py'}`."
-                },
-            ]
-            llm = MockProvider(script=script)
-        else:
-            try:
-                llm = get_client()
-            except Exception as e:
-                print(f"\n[ERROR] Failed to get LLM client: {e}")
-                print("Run with --mock for keyless testing.")
-                sys.exit(1)
-
-        t0 = time.time()
-        agent_res = run_agent(
-            question=question,
-            repo_path=".",
-            analysis=analysis,
-            llm=llm,
+        scored = score_prediction(checkout, case["evidence"], recording["cited_spans"])
+        recording_path = RECORDINGS_DIR / f"{case['id']}.json"
+        recording_path.write_text(json.dumps(recording, indent=2) + "\n", encoding="utf-8")
+        print(
+            f"{case['id']}: span={scored['span_hit']} precise={scored['precise_hit']} "
+            f"steps={recording['steps']} latency_ms={recording['latency_ms']} cost_usd={recording['cost_usd']}"
         )
-        elapsed_ms = int((time.time() - t0) * 1000)
+    return 0
 
-        citations = agent_res.get("citations", [])
-        agent_match = bool(set(citations) & set(must_cite))
-        if agent_match:
-            agent_hits += 1
 
-        status_str = "PASS" if agent_match else "FAIL"
-        results_table.append(
-            {
-                "id": idx,
-                "question": question[:40] + ("..." if len(question) > 40 else ""),
-                "expected": must_cite[:2],
-                "cited": citations[:2],
-                "status": status_str,
-                "latency_ms": elapsed_ms,
-            }
-        )
-        print(f"[{idx:02d}/{total:02d}] {status_str} | {question[:45]:<48} | Latency: {elapsed_ms}ms")
+def _run_replay(cache_root: Path) -> int:
+    recordings = sorted(path for path in RECORDINGS_DIR.glob("*.json") if path.is_file())
+    if not recordings:
+        print("LLM agent not measured: evals/recordings has no JSON traces.")
+        print("Run --mode live with a provider key to record one. Replay recomputes scores from the pinned files.")
+        return 0
+    repos = {repo["id"]: repo for repo in load_repos()}
+    cases = {case["id"]: case for case in load_cases()}
+    span_hits = 0
+    for path in recordings:
+        recording = json.loads(path.read_text(encoding="utf-8"))
+        case = cases.get(recording.get("id"))
+        if not case:
+            print(f"{path.name}: unknown question id, skipped")
+            continue
+        repo = repos[case["repo_id"]]
+        if recording.get("commit") and recording["commit"] != repo["commit"]:
+            print(f"{case['id']}: recording commit does not match the pinned commit, skipped")
+            continue
+        checkout = ensure_checkout(repo, cache_root)
+        verify_gold(checkout, case)
+        scored = score_prediction(checkout, case["evidence"], recording.get("cited_spans") or [])
+        span_hits += int(scored["span_hit"])
+        print(f"{case['id']}: span={scored['span_hit']} precise={scored['precise_hit']} file={scored['file_hit']}")
+    print(f"replay span hits {span_hits}/{len(recordings)} (recomputed, not copied from the recording)")
+    return 0
 
-    agent_accuracy = (agent_hits / total) * 100.0
-    baseline_accuracy = (baseline_hits / total) * 100.0
 
-    print("\n" + "=" * 70)
-    print("EVALUATION SUMMARY")
-    print("=" * 70)
-    print(f"Total Test Cases:       {total}")
-    print(f"Baseline Citation Acc:  {baseline_accuracy:.1f}% ({baseline_hits}/{total})")
-    if is_mock:
-        print(f"Agent Plumbing Pass:    {agent_accuracy:.1f}% ({agent_hits}/{total}) [MOCK]")
-    else:
-        print(f"Agent Citation Acc:     {agent_accuracy:.1f}% ({agent_hits}/{total}) [LIVE LLM]")
-    print("=" * 70)
+def main(argv: list | None = None) -> int:
+    configure_logging()
+    parser = argparse.ArgumentParser(description="SmartOnboard honest evaluation")
+    parser.add_argument("--mode", choices=["keyless", "live", "replay"], default="keyless")
+    parser.add_argument("--mock", action="store_true", help="Alias of --mode keyless. Does not inject gold files.")
+    parser.add_argument("--write-snapshot", action="store_true")
+    parser.add_argument("--check-snapshot", action="store_true")
+    parser.add_argument("--require-live", action="store_true")
+    parser.add_argument("--cache-root", default=None)
+    args = parser.parse_args(argv)
+    mode = "keyless" if args.mock else args.mode
+    if args.mock:
+        print("--mock is keyless mode. It does not insert answer files into the prompt.")
+
+    cache_root = Path(args.cache_root) if args.cache_root else (ROOT / ".smartonboard_cache" / "eval_repos")
+    if mode == "live":
+        code = _run_live(cache_root)
+        if code != 0 and not args.require_live:
+            return 0
+        return code
+    if mode == "replay":
+        return _run_replay(cache_root)
+
+    started = time.perf_counter()
+    report = run_keyless(cache_root=cache_root)
+    _print_report(report)
+    print(f"elapsed_s {time.perf_counter() - started:.1f} (not part of the snapshot)")
+    if args.write_snapshot:
+        write_snapshot(report)
+        print("wrote evals/keyless_snapshot.json")
+    if args.check_snapshot:
+        check_snapshot(report)
+        print("snapshot matches this run")
+    return 0
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="SmartOnboard Citation Accuracy Evaluation")
-    parser.add_argument("--mock", action="store_true", help="Run in mock mode without API keys")
-    args = parser.parse_args()
-    evaluate(is_mock=args.mock)
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"eval failed: {exc}", file=sys.stderr)
+        sys.exit(1)

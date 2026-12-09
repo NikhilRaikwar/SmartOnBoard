@@ -1,167 +1,123 @@
 # SmartOnboard
 
-AI-powered codebase onboarding accelerator combining deterministic fact grounding with tool-calling ReAct agents.
+New engineers lose days finding where a framework actually implements the thing they need. SmartOnboard clones a public GitHub repository, records the facts a scanner can prove, and answers questions with file and line citations.
 
-[![OpenRouter](https://img.shields.io/badge/LLM-OpenRouter%20%7C%20AIML-00DC82)](https://openrouter.ai)
-[![RAG](https://img.shields.io/badge/RAG-AST%20%2B%20Hybrid%20RRF-7C3AED)](https://github.com/NikhilRaikwar/SmartOnBoard)
-[![Agent](https://img.shields.io/badge/Agent-Tool--Calling%20ReAct-2563EB)](https://github.com/NikhilRaikwar/SmartOnBoard)
-[![Eval Mock](https://img.shields.io/badge/Plumbing%20Pass-100%25%20(Mock)-10B981)](evals/qa_golden.jsonl)
-[![Citation Accuracy](https://img.shields.io/badge/Citation%20Accuracy-93.3%25%20(Live%20LLM)-2563EB)](evals/qa_golden.jsonl)
-[![Architecture](https://img.shields.io/badge/Architecture-ReAct%20%2B%20RAG-0F172A)](ARCHITECTURE.md)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+It is a read-only onboarding assistant: a deterministic scan, AST-aware chunks, hybrid retrieval, and a tool-using agent. The agent is optional. With no API key the app still produces the scan and the guide.
 
-> **"Deterministic analysis for facts, agent for reasoning."**
+## Results
 
----
+Protocol `span-contains-v1`. 56 questions, 8 repositories, 8 languages, each repository pinned to one commit. A hit means the cited line range overlaps the gold span and the pinned file text at those lines contains the answer. Precise means that range is at most 80 lines. File means the path matched and no line check was required.
 
-## What It Does
+These numbers are the keyless run committed in `evals/keyless_snapshot.json`. CI reclones the pins and fails if the counts change. No model was called.
 
-SmartOnboard turns any public GitHub repository into a cited, role-specific onboarding guide for engineers, managers, and architects.
+| System | Span contains | Precise (≤80 lines) | File |
+| --- | --- | --- | --- |
+| deterministic_summary | 0/56 | 0/56 | 0/56 |
+| grep | 19/56 | 19/56 | 36/56 |
+| keyword_rag | 19/56 | 14/56 | 25/56 |
+| hybrid_rag_keyless | 9/56 | 6/56 | 28/56 |
 
-Paste a repo URL, choose a role, and SmartOnboard:
-1. **Performs shallow clone** or archive download to inspect real files, directory layouts, manifests, and configs.
-2. **Deterministic Scan**: Detects languages, package managers, framework signals, entry points, and test scripts with guaranteed 0% structural hallucination.
-3. **AST-Aware Chunking**: Parses semantic code blocks (classes and functions) with line bounds and context headers.
-4. **Hybrid RAG Indexing**: Combines vector cosine search with token-overlap keyword search using Reciprocal Rank Fusion (RRF, $k=60$).
-5. **ReAct Codebase Agent**: Multi-turn tool-calling agent with streaming execution traces (`/api/chat/stream`) and strict citation requirements.
-6. **Observability**: Records every run trace with latency, tool sequences, and token accounting in a local SQLite store (`/api/runs`).
-7. **Multi-Format Export**: Download guides as HTML, Markdown, or Claude Code / Agent Skill formats.
+| Repo | Language | Questions | Summary | Grep | Keyword | Hybrid |
+| --- | --- | --- | --- | --- | --- | --- |
+| anyhow | Rust | 7 | 0/7 | 3/7 | 1/7 | 1/7 |
+| cjson | C | 7 | 0/7 | 1/7 | 1/7 | 0/7 |
+| express | JavaScript | 7 | 0/7 | 2/7 | 3/7 | 2/7 |
+| flask | Python | 7 | 0/7 | 2/7 | 6/7 | 3/7 |
+| gin | Go | 7 | 0/7 | 2/7 | 2/7 | 1/7 |
+| gson | Java | 7 | 0/7 | 4/7 | 3/7 | 1/7 |
+| is | TypeScript | 7 | 0/7 | 1/7 | 2/7 | 0/7 |
+| sinatra | Ruby | 7 | 0/7 | 4/7 | 1/7 | 1/7 |
 
----
+The LLM agent is **not measured**. A live number needs `python evals/run_eval.py --mode live` with a usable `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`. Replay then rescores the saved traces against the pinned files. This repository has no such recording.
 
-## How the AI Works
+An earlier README reported a live citation accuracy. That figure is withdrawn. The old harness copied answer paths into the system prompt, ran tools on this repository instead of the target, and counted any overlapping path as a hit. The table above replaces it.
 
-```mermaid
-flowchart LR
-    A["Repo URL"] --> B["Deterministic Scan (Facts)"]
-    B --> C["AST-Aware Chunking"]
-    C --> D["Hybrid RAG (sqlite-vec + RRF)"]
-    D --> E["ReAct Agent (Read-Only Tools, Max 8 Steps)"]
-    E --> F["Streamed Cited Answer"]
-```
-
-1. **Deterministic Grounding Layer:** High-risk facts (languages, file counts, scripts, entry points) are computed purely deterministically.
-2. **Semantic Code Chunking:** Python files are chunked at class/function AST boundaries with docstrings and line ranges; other languages use sliding windows with contextual headers.
-3. **Hybrid Retrieval:** Dense embeddings and sparse keyword matches are merged using Reciprocal Rank Fusion (RRF).
-4. **Tool-Calling ReAct Loop:** Agent uses strictly read-only tools (`list_files`, `read_file`, `search_code`, `vector_search`, `get_setup_info`) bounded by a hard 8-step ceiling and path traversal guardrails.
-5. **Real-time SSE Streaming:** Emits step-by-step tool invocation traces directly into the UI.
-
----
-
-## Architecture & Features
-
-| Capability | Implementation | Rationale |
-|---|---|---|
-| **Fact Grounding** | `core/analyzer_real.py` | 100% deterministic scan of manifests and files |
-| **AST Chunking** | `core/chunk.py` | Semantic boundaries prevent broken function chunks |
-| **Hybrid RAG** | `core/rag.py` | Combines vector similarity with BM25/keyword overlap via RRF |
-| **Agent Reasoning** | `core/agent.py` | ReAct loop with read-only tools, stateless memory, streaming |
-| **Observability** | `core/runs.py` | SQLite run trace logger with token accounting (`/api/runs`) |
-| **Multi-Provider LLM**| `core/llm.py` | OpenRouter (free tier), AIML API fallback, MockProvider |
-| **Agent Tooling** | `mcp_server.py` | Standard JSON-RPC MCP server for Claude Code & Cursor |
-| **Agent Skill** | `.claude/skills/repo-onboarding` | Reusable skill definition for AI coding workflows |
-
----
-
-## Evaluation & Benchmarks
-
-SmartOnboard includes an automated evaluation harness with **15 golden test cases** across public repositories (`sindresorhus/is`, `expressjs/express`, `pallets/flask`):
-
-```bash
-# Run keyless mock plumbing evaluation (exits 0 without API keys)
-python evals/run_eval.py --mock
-
-# Run live LLM citation accuracy evaluation
-python evals/run_eval.py
-```
-
-### Measured Results
-
-- **Plumbing Pass (Mock Mode):** `100.0% (15/15)` — verifies full tool loop, traversal guards, and citation extraction without network calls (`python evals/run_eval.py --mock`).
-- **Baseline Deterministic Summary:** `0.0% (0/15)` — simple keyword summaries without file reading do not cite ground truth implementation files.
-- **Agent Citation Accuracy (Live LLM):** `93.3% (14/15)` — measured live with Meta Llama 3.3 70B via tool-calling ReAct loop over multi-file queries (`python evals/run_eval.py`).
-
----
+`grep` and `keyword_rag` both land 19/56 span hits. `hybrid_rag_keyless` lands 9/56. The hybrid run adds a hashing embedder of width 64. Those vectors are not semantic, and on this set they pull rank fusion away from the keyword list. That is a measured result, not a tuning target.
 
 ## Quickstart
 
-### 1. Installation
+```bash
+make eval
+```
+
+`make eval` creates a virtualenv, installs dependencies, clones the pinned repos, and checks the table above. It needs Python 3.11, make, git, and access to GitHub. It does not need an API key.
 
 ```bash
-# Clone repository
-git clone https://github.com/NikhilRaikwar/SmartOnBoard.git
-cd SmartOnBoard
-
-# Create and activate virtual environment
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# Linux/macOS: source .venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Copy environment template
-cp .env.example .env
+make setup
+make run
 ```
 
-### 2. Configuration (`.env`)
-
-```env
-LLM_PROVIDER=openrouter
-OPENROUTER_API_KEY=your_openrouter_api_key
-OPENROUTER_MODEL=meta-llama/llama-3.3-70b-instruct:free
-AGENT_QA_ENABLED=false
-```
-
-> **Zero-Key Local Dev:** If no keys are provided, SmartOnboard works seamlessly in deterministic mode. Set `LLM_PROVIDER=mock` to test full ReAct agent loops without keys.
-
-### 3. Run Locally
+Open `http://127.0.0.1:5000`. `GET /api/health` reports the provider and whether a key is set.
 
 ```bash
-python app.py
+docker compose up --build
 ```
 
-Open `http://localhost:5000` in your browser.
+The image defaults to `LLM_PROVIDER=mock`. See [DEPLOY.md](DEPLOY.md) for OpenAI and Anthropic, timeouts, and the one-worker SQLite limit.
 
----
+## Architecture
 
-## Model Context Protocol (MCP) & Claude Code
-
-SmartOnboard includes an MCP server and Claude Code skill to bring codebase onboarding directly into your agent workflows:
-
-### Using MCP with Claude Code or Cursor
-Add the server to your MCP configuration:
-
-```json
-{
-  "mcpServers": {
-    "smartonboard": {
-      "command": "python",
-      "args": ["/path/to/SmartOnBoard/mcp_server.py"]
-    }
-  }
-}
+```mermaid
+flowchart LR
+  URL[Repo URL] --> Clone[Pinned or shallow clone]
+  Clone --> Facts[Deterministic scan]
+  Clone --> Chunk[Python AST chunks or 40-line windows]
+  Chunk --> Store[SQLite chunks and vectors]
+  Store --> Fuse[Token overlap plus cosine, RRF k=60]
+  Facts --> Guide[Role-specific guide]
+  Fuse --> Agent[Read-only ReAct loop, 8 steps]
+  Agent --> Answer["Answer with path:start-end"]
+  Agent --> Trace[Steps, latency, tokens, cost]
 ```
 
-### Exposed MCP Tools
-- `list_files(repo_path, pattern)` — Read-only file listing
-- `read_file(repo_path, path, max_chars)` — Safe traversal-guarded file reader
-- `search_code(repo_path, pattern)` — Regex code pattern search
-- `get_setup_info(repo_path)` — Inferred setup commands and package scripts
-- `generate_onboarding_guide(repo_path, role)` — Complete onboarding guide generation
+| Piece | Where | Role |
+| --- | --- | --- |
+| Scan | `core/analyzer_real.py` | Languages, manifests, entry points, setup commands |
+| Chunks | `core/chunk.py` | Python classes and functions; other languages use windows |
+| Index | `core/rag.py` | JSON vectors in SQLite, token overlap, RRF |
+| Agent | `core/agent.py` | `list_files`, `read_file`, `search_code`, `vector_search`, `get_setup_info` |
+| Providers | `core/llm.py` | OpenAI, Anthropic, OpenRouter, AIML, or mock |
+| Traces | `core/runs.py` | Latency, step trace, tokens, cost when a price is set |
+| Eval | `evals/run_eval.py` | Pinned checkouts and span scoring |
 
----
+`sqlite-vec` is not loaded. Cosine similarity runs in Python over the stored vectors.
 
-## Guardrails & Security
+## Design decisions
 
-- **Strictly Read-Only:** Tools cannot write, modify, delete files, or execute arbitrary shell commands.
-- **Path Traversal Guard:** Any attempt to access files outside the repository root via `..`, absolute paths, or out-of-tree symlinks is refused.
-- **Max 8 Tool Steps:** Hard ceiling prevents infinite loops or runaway token consumption.
-- **Prompt Injection Defense:** Repository files are isolated as passive data, never instructions.
-- **Zero Secret Leakage:** Credentials and API keys are never stored in the SQLite runs database or returned via APIs.
+- **Facts and prose stay apart.** The scanner fills languages, manifests, and commands. The model is not asked to invent those. The eval prompt sent to an agent is only the repository URL and the language. Gold paths are not in it.
+- **Citations are line ranges.** The scored object is `path:start-end` in the final answer. Opening a file is recorded in the trace and does not award a hit.
+- **Retrieval has a lexical baseline.** Grep and keyword search run with no model so a later agent run has something to beat. The hybrid row uses the same index plus hashing vectors, so the cost of a fake dense channel is visible.
+- **Providers share one tool loop.** OpenAI and OpenRouter use Chat Completions. Anthropic Messages are translated at the boundary in `core/llm.py`. Timeouts default to 45 seconds. Retries cover 429 and 5xx, not 401. A failed call falls back to the deterministic summary and returns HTTP 200.
+- **Cost stays null when the price is unknown.** Mock and model ids ending in `:free` are stored as 0. Any other model needs `LLM_PRICE_IN_PER_MILLION` and `LLM_PRICE_OUT_PER_MILLION`. The trace does not invent a dollar amount.
+- **The index and the trace file are SQLite.** The container runs one Gunicorn worker for that reason.
 
----
+## Failure modes
+
+- Hashing vectors are deterministic and meaningless. Fusing them with keyword rank made hybrid retrieval worse than keyword retrieval on this snapshot (9/56 versus 19/56 span hits).
+- A Python class is one chunk. Keyword span hits are 19/56 and precise hits are 14/56, so some retrieved ranges are wider than 80 lines.
+- Questions were written while reading the pinned files. Several name the symbol (`res.json`, `cJSON_Parse`). That favors grep. The set is frozen in git; it is not a hidden holdout.
+- The agent earns nothing for a file it read but did not cite with lines.
+- The HTTP API has no authentication. Do not expose it without a proxy that adds access control.
+- Private repositories, clone timeouts, and a missing `git` binary stop analysis. The UI should show the error from `/api/analyze` rather than a partial guide.
+- Anthropic has no embeddings endpoint. That provider always uses the hashing embedder. An embeddings outage on OpenAI or OpenRouter does the same and logs the fallback.
+- A live agent score is not in this README. Treating the withdrawn figure as current would repeat the original mistake.
+
+## What I'd do next
+
+- Record one live agent run with a pinned model id, commit the traces, and add a replay row to the table. Until that exists, the agent stays "not measured".
+- Rebuild the index with a real embedding model and publish hybrid against the keyword row already here. The 9 versus 19 gap is the reason to do that before claiming dense retrieval helps.
+- Chunk methods inside large classes so a hit on `Flask.wsgi_app` is not the whole class.
+- Add a second question split that does not contain the symbol name, and report it separately.
+- Load `sqlite-vec` behind the same search API only after a test shows the extension loaded. The README should keep saying Python cosine until then.
+
+## Reproduce
+
+```bash
+make eval
+```
+
+Details, the gold-span rules, and the live-recording format are in [evals/README.md](evals/README.md).
 
 ## License
 
-MIT License. Built with ❤️ for developer productivity.
+MIT. See [LICENSE](LICENSE).

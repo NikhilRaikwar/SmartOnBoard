@@ -17,6 +17,7 @@ services:
       AIML_MODEL: ${AIML_MODEL:-meta-llama/Llama-3.3-70B-Instruct-Turbo}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
       LOG_FORMAT: ${LOG_FORMAT:-json}
+      FASTEMBED_CACHE_PATH: /app/.smartonboard_cache/fastembed
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-45}
       LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}

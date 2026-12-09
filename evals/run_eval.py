@@ -25,11 +25,10 @@ from core.config import load_settings
 from core.llm import active_model_name, get_client
 from core.logging_setup import configure_logging
 from core.agent import run_agent
+from core.local_embed import LOCAL_EMBED_MODEL, passage_embed, query_embed
 from core.rag import RAGIndex
 from evals.harness import (
-    EMBED_DIM,
     RECORDINGS_DIR,
-    _hash_embed,
     evaluation_inputs,
     load_cases,
     load_repos,
@@ -46,6 +45,12 @@ def _print_report(report: dict) -> None:
     print("=" * 72)
     print(f"protocol {report['protocol']}  questions {questions}  repos {report['repos']}")
     print(f"embedder {report['embedder']} dim {report['embed_dim']}  precise <= {report['precise_max_lines']} lines")
+    reranker = report.get("reranker") or {}
+    if reranker:
+        print(
+            f"reranker {reranker.get('model')} kept={reranker.get('kept')} "
+            f"span {reranker.get('span_hits')}/{questions}"
+        )
     print("-" * 72)
     print(f"{'system':<24} {'span':>10} {'precise':>10} {'file':>10}")
     for name, stats in report["systems"].items():
@@ -72,7 +77,7 @@ def _run_live(cache_root: Path) -> int:
     RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
     index_root = cache_root.parent / "eval_indexes"
     print(f"live agent provider={settings.llm_provider} model={model}")
-    print("The index is the keyless hashing embedder so document and query vectors share a width.")
+    print(f"The index uses {LOCAL_EMBED_MODEL}. Hashing is not used for this run.")
     print("Recordings are written for replay. This command does not update the keyless snapshot.")
     indexes = {}
     for case in cases:
@@ -80,8 +85,9 @@ def _run_live(cache_root: Path) -> int:
         checkout = ensure_checkout(repo, cache_root)
         verify_gold(checkout, case)
         if repo["id"] not in indexes:
-            rag = RAGIndex(f"{repo['url']}@{repo['commit']}#hash{EMBED_DIM}", cache_root=str(index_root))
-            rag.build(str(checkout), embed_fn=_hash_embed)
+            rag = RAGIndex(f"{repo['url']}@{repo['commit']}#{LOCAL_EMBED_MODEL}", cache_root=str(index_root))
+            rag.build(str(checkout), embed_fn=passage_embed)
+            rag.query_embed = query_embed
             indexes[repo["id"]] = rag
         inputs = evaluation_inputs(repo, checkout)
         started = time.perf_counter()

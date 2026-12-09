@@ -52,7 +52,7 @@ ANTHROPIC_MODEL=claude-sonnet-4-5
 AGENT_QA_ENABLED=true
 ```
 
-OpenRouter uses the same tool loop with `LLM_PROVIDER=openrouter`. Anthropic has no embeddings API, so chunk vectors fall back to the hashing embedder. OpenAI and OpenRouter use `EMBEDDING_MODEL` and fall back to hashing if that call fails. The log line says when the fallback happens.
+OpenRouter uses the same tool loop with `LLM_PROVIDER=openrouter`. Anthropic has no embeddings API, so chunk vectors use the local ONNX model `BAAI/bge-small-en-v1.5`. OpenAI and OpenRouter use `EMBEDDING_MODEL` and, if that call fails, the same local model. The hashing embedder runs only when the ONNX model cannot be loaded. The log line says when a fallback happens. The first index downloads the ONNX file into `FASTEMBED_CACHE_PATH` (by default `.smartonboard_cache/fastembed`).
 
 Timeouts and retries: `LLM_TIMEOUT_SECONDS` (default 45) and `LLM_MAX_RETRIES` (default 2). Retries cover timeouts, 408, 409, 429, and 5xx. A 401 fails immediately. If the provider call still fails, `/api/chat` returns the deterministic summary with HTTP 200 and `mode: deterministic-fallback`.
 

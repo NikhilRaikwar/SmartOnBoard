@@ -9,7 +9,8 @@ Providers:
 - mock: deterministic offline client
 
 Embeddings use the provider when that provider has an embeddings endpoint and a
-usable key. Otherwise the hashing embedder is used and the log says so.
+usable key. Otherwise the local ONNX model is used. The hashing embedder runs
+only if that model cannot be loaded.
 Cost is 0 for the mock client and for model ids that end in ``:free``.
 Every other model stays ``None`` until ``LLM_PRICE_IN_PER_MILLION`` and
 ``LLM_PRICE_OUT_PER_MILLION`` are set. An unknown price is not reported as zero.
@@ -428,8 +429,13 @@ def embed(
         except LLMUnavailable:
             client = MockProvider()
 
-    if isinstance(client, MockProvider) or isinstance(client, AnthropicProvider) or settings.embedding_mode == "hashing":
-        return hashing_embed(texts, dim=1536 if not isinstance(client, MockProvider) else 1536)
+    use_provider = (
+        settings.embedding_mode == "provider"
+        and client is not None
+        and not isinstance(client, (MockProvider, AnthropicProvider))
+    )
+    if not use_provider:
+        return _embed_without_provider(texts)
 
     embed_model = model or settings.embedding_model
     all_vectors: List[List[float]] = []
@@ -443,11 +449,18 @@ def embed(
             if not _EMBED_FALLBACK_LOGGED:
                 _EMBED_FALLBACK_LOGGED = True
                 logging.getLogger("smartonboard").warning(
-                    "embedding request failed (%s); using the hashing embedder",
+                    "embedding request failed (%s); using the local ONNX model or the hashing fallback",
                     type(exc).__name__,
                 )
-            all_vectors.extend(hashing_embed(batch, dim=1536))
+            all_vectors.extend(_embed_without_provider(batch))
     return all_vectors
+
+
+def _embed_without_provider(texts: List[str]) -> List[List[float]]:
+    """Local ONNX embeddings, then the hashing embedder if the model is missing."""
+    from core.local_embed import embed_or_hash
+
+    return embed_or_hash(texts)
 
 
 def active_model_name(client: Optional[Any] = None) -> str:
@@ -480,5 +493,6 @@ def llm_status() -> Dict[str, Any]:
         "timeout_s": settings.request_timeout_s,
         "max_retries": settings.max_retries,
         "embedding": settings.embedding_mode,
+        "local_embedding_model": "BAAI/bge-small-en-v1.5",
         "price_configured": status["price_configured"],
     }

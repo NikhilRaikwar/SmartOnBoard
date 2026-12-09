@@ -15,7 +15,15 @@ from typing import Any, Callable, Dict, List, Optional
 
 from core.agent import build_grounding_message, parse_cited_spans
 from core.analyzer_real import summarize_for_question
-from core.llm import hashing_embed
+from core.local_embed import (
+    LOCAL_EMBED_DIM,
+    LOCAL_EMBED_MODEL,
+    LOCAL_RERANK_MODEL,
+    keep_reranker,
+    passage_embed,
+    query_embed,
+    rerank_scores,
+)
 from core.rag import RAGIndex
 from evals.baselines import build_line_index, chunk_citations, grep_citations
 from evals.checkout import ensure_checkout
@@ -28,9 +36,9 @@ CASES_PATH = ROOT / "evals" / "qa_golden.jsonl"
 SNAPSHOT_PATH = ROOT / "evals" / "keyless_snapshot.json"
 RECORDINGS_DIR = ROOT / "evals" / "recordings"
 
-EMBED_DIM = 64
 GREP_K = 5
 RETRIEVAL_K = 8
+RERANK_POOL = 24
 PROTOCOL = "span-contains-v1"
 SYSTEMS = ("deterministic_summary", "grep", "keyword_rag", "hybrid_rag_keyless")
 
@@ -83,18 +91,28 @@ def evaluation_inputs(repo: Dict[str, Any], checkout: Path) -> Dict[str, Any]:
     return {"repo_path": str(checkout), "analysis": structural_analysis(repo)}
 
 
-def _hash_embed(texts: List[str]) -> List[List[float]]:
-    return hashing_embed(texts, dim=EMBED_DIM)
-
-
 def _summary_predictions(repo: Dict[str, Any], question: str) -> List[Dict[str, Any]]:
     answer = summarize_for_question(structural_analysis(repo), question)
     return parse_cited_spans(answer)
 
 
+def _rerank(question: str, chunks: List[Dict[str, Any]], k: int) -> List[Dict[str, Any]]:
+    if not chunks:
+        return []
+    scores = rerank_scores(question, [item.get("text") or "" for item in chunks])
+    ordered = sorted(zip(scores, chunks), key=lambda pair: (-pair[0], pair[1].get("path") or "", pair[1].get("start_line") or 0))
+    return [item for _score, item in ordered[:k]]
+
+
 def run_keyless(cache_root: Optional[Path] = None, echo: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
-    """Clone, verify gold, and score the keyless systems. Does not call a model."""
+    """Clone, verify gold, and score the keyless systems. Does not call a chat model."""
     log = echo or print
+    probe = passage_embed(["dimension probe"])
+    embed_dim = len(probe[0]) if probe else 0
+    if embed_dim <= 0:
+        raise RuntimeError(f"{LOCAL_EMBED_MODEL} returned an empty vector. Refusing the hashing fallback.")
+    log(f"embedder {LOCAL_EMBED_MODEL} dim {embed_dim}")
+    log(f"reranker {LOCAL_RERANK_MODEL} pool {RERANK_POOL}")
     repos = {repo["id"]: repo for repo in load_repos()}
     cases = load_cases()
     unknown = sorted({case["repo_id"] for case in cases if case["repo_id"] not in repos})
@@ -116,8 +134,12 @@ def run_keyless(cache_root: Optional[Path] = None, echo: Optional[Callable[[str]
         for case in grouped[repo_id]:
             verify_gold(checkout, case)
         line_index = build_line_index(checkout)
-        rag = RAGIndex(f"{repo['url']}@{repo['commit']}#hash{EMBED_DIM}", cache_root=str(index_root))
-        count = rag.build(str(checkout), embed_fn=_hash_embed)
+        rag = RAGIndex(
+            f"{repo['url']}@{repo['commit']}#{LOCAL_EMBED_MODEL}",
+            cache_root=str(index_root),
+        )
+        count = rag.build(str(checkout), embed_fn=passage_embed)
+        rag.query_embed = query_embed
         log(f"indexed {repo_id}: {count} chunks, {len(line_index)} lines, {len(grouped[repo_id])} questions")
         inputs = evaluation_inputs(repo, checkout)
         if Path(inputs["repo_path"]).resolve() == ROOT.resolve():
@@ -132,11 +154,9 @@ def run_keyless(cache_root: Optional[Path] = None, echo: Optional[Callable[[str]
                 evidence,
                 chunk_citations(rag.keyword_search(case["question"], k=RETRIEVAL_K), RETRIEVAL_K),
             )
-            hybrid = score_prediction(
-                checkout,
-                evidence,
-                chunk_citations(rag.hybrid_search(case["question"], k=RETRIEVAL_K, embed_fn=_hash_embed), RETRIEVAL_K),
-            )
+            fused = rag.hybrid_search(case["question"], k=RERANK_POOL, embed_fn=query_embed)
+            hybrid = score_prediction(checkout, evidence, chunk_citations(fused, RETRIEVAL_K))
+            reranked = score_prediction(checkout, evidence, chunk_citations(_rerank(case["question"], fused, RETRIEVAL_K), RETRIEVAL_K))
             case_rows.append(
                 {
                     "id": case["id"],
@@ -153,6 +173,9 @@ def run_keyless(cache_root: Optional[Path] = None, echo: Optional[Callable[[str]
                     "hybrid_span": hybrid["span_hit"],
                     "hybrid_precise": hybrid["precise_hit"],
                     "hybrid_file": hybrid["file_hit"],
+                    "rerank_span": reranked["span_hit"],
+                    "rerank_precise": reranked["precise_hit"],
+                    "rerank_file": reranked["file_hit"],
                 }
             )
             flags = " ".join(
@@ -162,15 +185,20 @@ def run_keyless(cache_root: Optional[Path] = None, echo: Optional[Callable[[str]
                     ("grep", grep["span_hit"]),
                     ("keyword", keyword["span_hit"]),
                     ("hybrid", hybrid["span_hit"]),
+                    ("rerank", reranked["span_hit"]),
                 )
                 if hit
             )
             log(f"  {case['id']}: {flags or 'miss'}")
 
-    return build_report(case_rows, repos)
+    return build_report(case_rows, repos, embed_dim=embed_dim)
 
 
-def build_report(case_rows: List[Dict[str, Any]], repos: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def build_report(
+    case_rows: List[Dict[str, Any]],
+    repos: Dict[str, Dict[str, Any]],
+    embed_dim: int = LOCAL_EMBED_DIM,
+) -> Dict[str, Any]:
     case_rows = sorted(case_rows, key=lambda row: row["id"])
     questions = len(case_rows)
 
@@ -183,6 +211,11 @@ def build_report(case_rows: List[Dict[str, Any]], repos: Dict[str, Dict[str, Any
         "keyword_rag": _system_block("keyword", hits, k=RETRIEVAL_K),
         "hybrid_rag_keyless": _system_block("hybrid", hits, k=RETRIEVAL_K),
     }
+    rerank_span = hits("rerank_span") if case_rows and "rerank_span" in case_rows[0] else 0
+    hybrid_span = systems["hybrid_rag_keyless"]["span_hits"]
+    kept = keep_reranker(hybrid_span, rerank_span)
+    if kept:
+        systems["hybrid_rag_rerank"] = _system_block("rerank", hits, k=RETRIEVAL_K)
     by_repo = {}
     for repo_id in sorted({row["repo_id"] for row in case_rows}):
         rows = [row for row in case_rows if row["repo_id"] == repo_id]
@@ -200,8 +233,21 @@ def build_report(case_rows: List[Dict[str, Any]], repos: Dict[str, Dict[str, Any
         "repos": len(by_repo),
         "languages": sorted({repos[repo_id]["language"] for repo_id in by_repo}),
         "precise_max_lines": PRECISE_MAX_LINES,
-        "embedder": "hashing",
-        "embed_dim": EMBED_DIM,
+        "embedder": LOCAL_EMBED_MODEL,
+        "embed_dim": embed_dim,
+        "reranker": {
+            "model": LOCAL_RERANK_MODEL,
+            "pool": RERANK_POOL,
+            "span_hits": rerank_span,
+            "precise_hits": hits("rerank_precise") if case_rows and "rerank_precise" in case_rows[0] else 0,
+            "file_hits": hits("rerank_file") if case_rows and "rerank_file" in case_rows[0] else 0,
+            "kept": kept,
+            "reason": (
+                "Span hits beat hybrid retrieval, so the reranked list is a reported system."
+                if kept
+                else "Span hits did not beat hybrid retrieval, so the reranker is not a reported system."
+            ),
+        },
         "dataset_sha256": hashlib.sha256(CASES_PATH.read_bytes()).hexdigest(),
         "repos_sha256": hashlib.sha256(REPOS_PATH.read_bytes()).hexdigest(),
         "llm_agent": {

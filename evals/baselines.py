@@ -3,8 +3,8 @@
 The grep baseline is a fixed lexical policy: it does not read gold paths.
 It keeps identifier-like tokens from the question, prefers lines that look
 like definitions, and cites the top lines. Keyword and hybrid retrieval use
-the product index. The hybrid channel in this harness uses the hashing
-embedder, which is not a semantic model.
+the product index. Hybrid retrieval embeds passages and queries with the
+local ONNX model. Hashing is not used on this path.
 """
 
 from __future__ import annotations

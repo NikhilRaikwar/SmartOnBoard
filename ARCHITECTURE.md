@@ -42,7 +42,7 @@ flowchart TD
 - Persistent SQLite vector index (`.smartonboard_cache/<hash>/index.db`).
 - Vectors are JSON columns in SQLite. Cosine similarity is computed in Python. `sqlite-vec` is not loaded.
 - Token-overlap keyword search and dense search are combined with Reciprocal Rank Fusion (RRF, k=60), returning the top 8 chunks.
-- With no embedding key, or with Anthropic (no embeddings endpoint), vectors come from a deterministic hashing embedder. That is not a semantic model. The eval snapshot says which embedder it used.
+- With no embedding key, or with Anthropic (no embeddings endpoint), vectors come from `BAAI/bge-small-en-v1.5` through ONNX. The hashing embedder runs only if that model cannot be loaded. The eval snapshot names the embedder that was actually used.
 - Smart query rewriting for keyword retrieval.
 
 ### `core/agent.py` (ReAct Tool-Calling Agent)

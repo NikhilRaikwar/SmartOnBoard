@@ -23,11 +23,12 @@ The agent context for every question is the repository URL and the language. It 
 | `deterministic_summary` | The existing summary helper, given the same empty structural context | no |
 | `grep` | Top 5 lines. Tokens of length at least 3, dotted names kept, function words dropped. Case-sensitive matches and definition-shaped lines rank higher | no |
 | `keyword_rag` | Top 8 chunks from token-overlap search in the product index | no |
-| `hybrid_rag_keyless` | Top 8 chunks from that keyword list fused with cosine search. Vectors are the hashing embedder, width 64, not a semantic model | no |
+| `hybrid_rag_keyless` | Top 8 chunks. Token overlap fused with cosine search over `BAAI/bge-small-en-v1.5` (ONNX, 384 dimensions, no API key) | no chat API |
+| `hybrid_rag_rerank` | The top 24 fused chunks, reordered by `jinaai/jina-reranker-v1-tiny-en`, then cut to 8. Present only because span hits beat the hybrid row | no chat API |
 
 Reciprocal rank fusion uses the product constant `k = 60`. Python files are chunked at classes and functions. Other languages use a 40-line window with a 10-line overlap. A class-sized chunk can contain the answer and still fail the precise column.
 
-The LLM agent is not in the snapshot. Keyless mode does not call a provider. `--mode live` runs the read-only agent against the same checkouts and the same hashing index, writes `evals/recordings/<id>.json`, and does not change the snapshot. `--mode replay` throws away any pass bit inside a recording and scores the cited lines against the pinned files. With no recordings, replay prints that the agent was not measured and exits 0.
+The LLM agent is not in the snapshot. Keyless mode does not call a chat provider. `--mode live` runs the read-only agent against the same checkouts and the same ONNX index, writes `evals/recordings/<id>.json`, and does not change the snapshot. `--mode replay` throws away any pass bit inside a recording and scores the cited lines against the pinned files. With no recordings, replay prints that the agent was not measured and exits 0.
 
 There is no accuracy gate. CI fails when a fresh keyless run disagrees with `evals/keyless_snapshot.json`, or when a gold span is not in the pinned file.
 
@@ -43,7 +44,8 @@ A maintainer who changes the dataset or the scorer regenerates the snapshot with
 
 ## Limits
 
-- The hashing embedder does not encode meaning. On this snapshot the hybrid system is the keyword channel plus noise from random vectors. A provider embedding is a different system and is not claimed here.
+- The measured dense channel is `BAAI/bge-small-en-v1.5`, not a hosted embedding API. The hashing embedder is the fallback when that ONNX model cannot be loaded. This snapshot did not use the fallback. A provider embedding is a different system and is not claimed here.
+- The reranker stays in the table because its span hits (41/56) beat hybrid retrieval (38/56). File hits fell from 48/56 to 46/56. A future reranker that does not raise span hits is dropped by `keep_reranker`.
 - Questions were written while reading the pinned files. The baselines do not see the gold spans, but the set is author-selected and frozen. It is not a hidden test set.
 - Many questions name the symbol an engineer would type (`res.json`, `cJSON_Parse`). That favors the grep baseline. It is still a localization task, not an open design review.
 - Python AST chunks can be an entire class, so a retrieval hit can be hundreds of lines.

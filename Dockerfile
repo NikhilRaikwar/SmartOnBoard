@@ -19,7 +19,8 @@ ENV PYTHONUNBUFFERED=1 \
     LLM_PROVIDER=mock \
     AGENT_QA_ENABLED=false \
     LOG_FORMAT=json \
-    PORT=5000
+    PORT=5000 \
+    FASTEMBED_CACHE_PATH=/app/.smartonboard_cache/fastembed
 
 EXPOSE 5000
 

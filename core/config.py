@@ -107,10 +107,10 @@ class Settings:
 
     @property
     def embedding_mode(self) -> str:
-        # Anthropic has no embeddings endpoint. Unconfigured providers use hashing.
+        # Anthropic has no embeddings endpoint. Unconfigured providers use the local ONNX model.
         if self.llm_provider in {"openai", "openrouter", "aiml"} and self.provider_configured:
             return "provider"
-        return "hashing"
+        return "local"
 
     def _provider_key(self) -> Optional[str]:
         return {

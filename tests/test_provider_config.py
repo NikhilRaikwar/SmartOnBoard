@@ -20,6 +20,26 @@ from core.llm import (
 )
 
 
+def test_reranker_is_kept_only_when_span_hits_rise():
+    from core.local_embed import keep_reranker
+
+    assert keep_reranker(19, 22) is True
+    assert keep_reranker(19, 19) is False
+    assert keep_reranker(19, 9) is False
+
+
+def test_hashing_remains_the_fallback_when_the_local_model_is_missing(monkeypatch):
+    import core.local_embed as local_embed
+
+    def explode(texts):
+        raise local_embed.LocalEmbedError("missing")
+
+    monkeypatch.setattr(local_embed, "passage_embed", explode)
+    vectors = local_embed.embed_or_hash(["alpha"])
+    assert len(vectors) == 1
+    assert len(vectors[0]) == local_embed.HASH_FALLBACK_DIM
+
+
 def test_hashing_embed_is_deterministic():
     first = hashing_embed(["alpha"], dim=32)
     second = hashing_embed(["alpha"], dim=32)

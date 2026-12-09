@@ -5,7 +5,7 @@
 - Python 3.9+
 - Git available on `PATH`
 - Public internet access for GitHub repository cloning
-- Optional OpenRouter or AIML API key (or `LLM_PROVIDER=mock` for zero-key local testing)
+- Optional OpenAI, Anthropic, OpenRouter, or AIML API key (or `LLM_PROVIDER=mock` for zero-key local testing)
 
 ---
 
@@ -34,17 +34,14 @@ cp .env.example .env
 ## 2. Configuration (`.env`)
 
 ```env
-# Provider options: openrouter | aiml | mock
-LLM_PROVIDER=openrouter
-OPENROUTER_API_KEY=your_openrouter_api_key_here
-OPENROUTER_MODEL=meta-llama/llama-3.3-70b-instruct:free
-
-# Fallback provider
-AIML_API_KEY=your_aiml_api_key_here
-AIML_MODEL=meta-llama/Llama-3.3-70B-Instruct-Turbo
-
-# ReAct Agent switch
+# Provider options: openai | anthropic | openrouter | aiml | mock
+LLM_PROVIDER=mock
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+OPENROUTER_API_KEY=
 AGENT_QA_ENABLED=false
+LLM_TIMEOUT_SECONDS=45
+LLM_MAX_RETRIES=2
 
 # App Settings
 FLASK_DEBUG=True

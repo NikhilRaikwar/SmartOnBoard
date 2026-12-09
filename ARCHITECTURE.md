@@ -14,7 +14,7 @@ flowchart TD
     Analyzer -->|Fact Graph: Stack, Entry Points, Files| GuideGen[Content Generator]
     Analyzer -->|Code Files| Chunk[AST-Aware Chunking]
     Chunk -->|Semantic Chunks| RAG[Hybrid RAG Engine]
-    RAG -->|Vector + BM25 Indices| Cache[(Persistent SQLite Cache)]
+    RAG -->|Vector JSON + token overlap| Cache[(Persistent SQLite Cache)]
     
     User -->|Question| ChatRoute[POST /api/chat & /stream]
     ChatRoute -->|If AGENT_QA_ENABLED| Agent[ReAct Agent Loop]
@@ -40,8 +40,9 @@ flowchart TD
 
 ### `core/rag.py` (Hybrid Retrieval Engine)
 - Persistent SQLite vector index (`.smartonboard_cache/<hash>/index.db`).
-- Hardware-accelerated vector search via `sqlite-vec` with automatic NumPy cosine fallback.
-- Token-overlap keyword search + Dense vector search combined via **Reciprocal Rank Fusion (RRF, k=60)** returning top-8 chunks.
+- Vectors are JSON columns in SQLite. Cosine similarity is computed in Python. `sqlite-vec` is not loaded.
+- Token-overlap keyword search and dense search are combined with Reciprocal Rank Fusion (RRF, k=60), returning the top 8 chunks.
+- With no embedding key, or with Anthropic (no embeddings endpoint), vectors come from `BAAI/bge-small-en-v1.5` through ONNX. The hashing embedder runs only if that model cannot be loaded. The eval snapshot names the embedder that was actually used.
 - Smart query rewriting for keyword retrieval.
 
 ### `core/agent.py` (ReAct Tool-Calling Agent)
@@ -58,7 +59,8 @@ flowchart TD
 
 ### `core/runs.py` (Observability & Tracing)
 - SQLite trace store (`.smartonboard_cache/runs.db`).
-- Logs timestamp, repository URL, question, steps, tools used, citations, latency in milliseconds, token usage, and errors.
+- Logs timestamp, repository URL, question, steps, per-step latency, citations, latency in milliseconds, token counts, model id, and cost.
+- `cost_usd` is 0 for the mock client and for model ids ending in `:free`. It is NULL when `LLM_PRICE_IN_PER_MILLION` and `LLM_PRICE_OUT_PER_MILLION` are unset. Unknown prices are not stored as zero.
 - Exposed via `GET /api/runs`.
 
 ### `core/llm.py` (Multi-Provider LLM Gateway)

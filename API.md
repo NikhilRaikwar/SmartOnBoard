@@ -8,7 +8,7 @@ http://localhost:5000
 
 ## GET /api/health
 
-Returns app health, cache count, LLM provider configuration status, and agent feature flag status.
+Returns app health, cache count, LLM provider configuration status, and agent feature flag status. The payload names the provider and whether a key is configured. It does not return the key. `openai`, `anthropic`, `openrouter`, `aiml`, and `mock` are the provider values.
 
 Example:
 

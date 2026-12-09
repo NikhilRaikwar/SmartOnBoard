@@ -3,7 +3,7 @@ SmartOnboard Flask application.
 
 Architecture:
 - Deterministic analysis for facts (stack, manifests, entry points, structure)
-- AST-aware chunking and hybrid RAG (sqlite-vec + BM25/keyword retrieval with RRF)
+- AST-aware chunking and hybrid RAG (SQLite-stored vectors + token overlap, fused with RRF)
 - Tool-calling ReAct agent for codebase reasoning and multi-turn Q&A
 - Full execution observability and run tracing
 """
@@ -23,8 +23,10 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 from flask_cors import CORS
 
 from core.analyzer_real import RepositoryAnalyzer, summarize_for_question
+from core.config import load_settings
 from core.content_generator import ContentGenerator
 from core.llm import LLMUnavailable, llm_status
+from core.logging_setup import configure_logging, redact
 from core.rag import RAGIndex
 from core.agent import run_agent, run_agent_stream
 from core.runs import log_run, recent_runs
@@ -37,13 +39,28 @@ app = Flask(__name__)
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "dev-secret-key-change-in-production")
 app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("MAX_REPO_SIZE_MB", "500")) * 1024 * 1024
 CORS(app)
+_logger = configure_logging()
+app.logger.handlers = _logger.handlers
+app.logger.setLevel(_logger.level)
+app.logger.propagate = False
 
 TEMP_DIR = tempfile.gettempdir()
 ANALYSIS_CACHE: Dict[str, Any] = {}
 
 
 def is_agent_enabled() -> bool:
-    return os.environ.get("AGENT_QA_ENABLED", "false").strip().lower() == "true"
+    return load_settings().agent_qa_enabled
+
+
+def _trace_fields(source: Dict[str, Any]) -> Dict[str, Any]:
+    usage = source.get("usage") or {}
+    return {
+        "tokens_in": usage.get("in", source.get("tokens_in", 0)) or 0,
+        "tokens_out": usage.get("out", source.get("tokens_out", 0)) or 0,
+        "cost_usd": source.get("cost_usd"),
+        "model": source.get("model"),
+        "step_trace": source.get("step_trace") or [],
+    }
 
 
 @app.route("/")
@@ -193,6 +210,9 @@ def chat_with_codebase():
                 "latency_ms": latency_ms,
                 "tokens_in": 0,
                 "tokens_out": 0,
+                "cost_usd": 0.0,
+                "model": None,
+                "step_trace": [],
             }
         )
         return jsonify(
@@ -219,17 +239,17 @@ def chat_with_codebase():
                 history=history,
             )
             latency_ms = int((time.time() - started) * 1000)
+            trace = _trace_fields(agent_res)
             log_run(
                 {
                     "repo_url": repo_url,
                     "question": question,
                     "mode": "agent",
                     "steps": agent_res["steps"],
-                    "tools_used": ["rag_search", "inspect_files"],
+                    "tools_used": [step.get("tool") for step in agent_res.get("step_trace") or []],
                     "citations": agent_res["citations"],
                     "latency_ms": latency_ms,
-                    "tokens_in": agent_res["usage"]["in"],
-                    "tokens_out": agent_res["usage"]["out"],
+                    **trace,
                 }
             )
             return jsonify(
@@ -239,12 +259,19 @@ def chat_with_codebase():
                     "question": question,
                     "answer": agent_res["answer"],
                     "citations": agent_res["citations"],
+                    "cited_spans": agent_res.get("cited_spans") or [],
                     "steps": agent_res["steps"],
                     "usage": agent_res["usage"],
+                    "latency_ms": latency_ms,
+                    "cost_usd": trace["cost_usd"],
+                    "model": trace["model"],
                 }
             )
         except Exception as exc:
-            app.logger.warning(f"Agent execution failed, falling back to deterministic response: {exc}")
+            app.logger.warning(
+                "Agent execution failed, falling back to deterministic response: %s",
+                redact(str(exc))[:500],
+            )
             answer = summarize_for_question(analysis, question)
             latency_ms = int((time.time() - started) * 1000)
             log_run(
@@ -258,7 +285,10 @@ def chat_with_codebase():
                     "latency_ms": latency_ms,
                     "tokens_in": 0,
                     "tokens_out": 0,
-                    "error": str(exc),
+                    "cost_usd": None,
+                    "model": None,
+                    "step_trace": [],
+                    "error": redact(str(exc))[:500],
                 }
             )
             return jsonify(
@@ -287,6 +317,9 @@ def chat_with_codebase():
             "latency_ms": latency_ms,
             "tokens_in": 0,
             "tokens_out": 0,
+            "cost_usd": 0.0,
+            "model": None,
+            "step_trace": [],
         }
     )
     return jsonify(
@@ -326,10 +359,7 @@ def chat_with_codebase_stream():
 
     def generate_events() -> Generator[str, None, None]:
         started = time.time()
-        final_answer = ""
-        citations = []
-        steps = 0
-        usage = {"in": 0, "out": 0}
+        done: Dict[str, Any] = {}
         try:
             for event in run_agent_stream(
                 question=question,
@@ -339,28 +369,25 @@ def chat_with_codebase_stream():
                 history=history,
             ):
                 if event.get("type") == "done":
-                    final_answer = event.get("answer", "")
-                    citations = event.get("citations", [])
-                    steps = event.get("steps", 0)
-                    usage = event.get("usage", usage)
+                    done = event
                 yield f"data: {json.dumps(event)}\n\n"
 
             latency_ms = int((time.time() - started) * 1000)
+            trace = _trace_fields(done)
             log_run(
                 {
                     "repo_url": repo_url,
                     "question": question,
                     "mode": "agent",
-                    "steps": steps,
-                    "tools_used": ["stream_agent"],
-                    "citations": citations,
+                    "steps": done.get("steps", 0),
+                    "tools_used": [step.get("tool") for step in done.get("step_trace") or []],
+                    "citations": done.get("citations") or [],
                     "latency_ms": latency_ms,
-                    "tokens_in": usage.get("in", 0),
-                    "tokens_out": usage.get("out", 0),
+                    **trace,
                 }
             )
         except Exception as exc:
-            app.logger.warning(f"Streaming agent failed: {exc}")
+            app.logger.warning("Streaming agent failed: %s", redact(str(exc))[:500])
             fallback_answer = summarize_for_question(analysis, question)
             done_event = {
                 "type": "done",

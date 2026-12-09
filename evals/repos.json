@@ -1,0 +1,58 @@
+[
+  {
+    "id": "is",
+    "url": "https://github.com/sindresorhus/is",
+    "commit": "eff8e6b318d098317d5673b9d391f8e72cb15363",
+    "tag": "v7.2.0",
+    "language": "TypeScript"
+  },
+  {
+    "id": "express",
+    "url": "https://github.com/expressjs/express",
+    "commit": "12fae14531a78f19a2caaa5d4f58d9b01eaf3194",
+    "tag": "v4.22.1",
+    "language": "JavaScript"
+  },
+  {
+    "id": "flask",
+    "url": "https://github.com/pallets/flask",
+    "commit": "2c1b30d0503cfb064f1cb252e6614a06915a362a",
+    "tag": "3.1.2",
+    "language": "Python"
+  },
+  {
+    "id": "gin",
+    "url": "https://github.com/gin-gonic/gin",
+    "commit": "75ccf94d605a05fe24817fc2f166f6f2959d5cea",
+    "tag": "v1.10.0",
+    "language": "Go"
+  },
+  {
+    "id": "anyhow",
+    "url": "https://github.com/dtolnay/anyhow",
+    "commit": "709fe86f04878a62a29b9279f5bb96422f8bca28",
+    "tag": "1.0.98",
+    "language": "Rust"
+  },
+  {
+    "id": "gson",
+    "url": "https://github.com/google/gson",
+    "commit": "828a97be0f8d58108b140b77df8dc76b657f4a87",
+    "tag": "gson-parent-2.11.0",
+    "language": "Java"
+  },
+  {
+    "id": "sinatra",
+    "url": "https://github.com/sinatra/sinatra",
+    "commit": "7b50a1bbb5324838908dfaa00ec53ad322673a29",
+    "tag": "v4.1.1",
+    "language": "Ruby"
+  },
+  {
+    "id": "cjson",
+    "url": "https://github.com/DaveGamble/cJSON",
+    "commit": "acc76239bee01d8e9c858ae2cab296704e52d916",
+    "tag": "v1.7.18",
+    "language": "C"
+  }
+]

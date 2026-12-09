@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test-and-keyless-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Unit tests
+        run: pytest -q
+      - name: Cache pinned checkouts
+        uses: actions/cache@v4
+        with:
+          path: .smartonboard_cache/eval_repos
+          key: eval-repos-v1-${{ hashFiles('evals/repos.json') }}
+      - name: Cache the local ONNX embedding model
+        uses: actions/cache@v4
+        with:
+          path: .smartonboard_cache/fastembed
+          key: fastembed-bge-small-en-v1.5-v1-${{ hashFiles('requirements.txt') }}
+      - name: Reproduce the keyless eval
+        env:
+          FASTEMBED_CACHE_PATH: .smartonboard_cache/fastembed
+        run: python evals/run_eval.py --mode keyless --check-snapshot
+
+  live-eval:
+    if: ${{ vars.RUN_LIVE_EVAL == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Live agent eval
+        env:
+          LLM_PROVIDER: ${{ vars.LIVE_LLM_PROVIDER }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LLM_PRICE_IN_PER_MILLION: ${{ vars.LLM_PRICE_IN_PER_MILLION }}
+          LLM_PRICE_OUT_PER_MILLION: ${{ vars.LLM_PRICE_OUT_PER_MILLION }}
+        run: python evals/run_eval.py --mode live --require-live

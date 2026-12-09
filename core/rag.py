@@ -77,6 +77,7 @@ class RAGIndex:
         self.cache_dir = root / url_hash
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.cache_dir / "index.db"
+        self.query_embed = None
         self._init_db()
 
     def _init_db(self) -> None:
@@ -105,6 +106,10 @@ class RAGIndex:
                 """
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_path ON chunks(path)")
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.DatabaseError:
+                pass
 
     def build(
         self,
@@ -113,6 +118,7 @@ class RAGIndex:
     ) -> int:
         """Scan repository, chunk modified code files, compute embeddings, and store."""
         embed_fn = embed_fn or default_embed
+        self.query_embed = embed_fn
         repo_dir = Path(repo_path).resolve()
         if not repo_dir.exists():
             return 0
@@ -120,11 +126,12 @@ class RAGIndex:
         # Scan candidate files
         candidate_files: List[Path] = []
         for root, dirs, files in os.walk(repo_dir):
-            dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
-            for file_name in files:
+            dirs[:] = sorted(d for d in dirs if d not in IGNORE_DIRS)
+            for file_name in sorted(files):
                 suffix = Path(file_name).suffix.lower()
                 if suffix in CODE_EXTENSIONS and not file_name.endswith(".min.js"):
                     candidate_files.append(Path(root) / file_name)
+        candidate_files.sort()
 
         # Determine modified/new files
         files_to_index: List[Tuple[Path, str, float, str]] = []
@@ -232,6 +239,8 @@ class RAGIndex:
             if not vec_json:
                 continue
             doc_vec = json.loads(vec_json)
+            if len(doc_vec) != len(query_vec):
+                continue
             sim = _cosine_similarity(query_vec, doc_vec)
             item = {
                 "id": r[0],
@@ -296,7 +305,7 @@ class RAGIndex:
         Hybrid search combining vector cosine search and token-overlap keyword search
         using Reciprocal Rank Fusion (RRF, constant k=60).
         """
-        embed_fn = embed_fn or default_embed
+        embed_fn = embed_fn or self.query_embed or default_embed
         if query_vec is None:
             vectors = embed_fn([query])
             query_vec = vectors[0] if vectors else []
